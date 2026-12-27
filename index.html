@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <title>Monolith Player</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="wall" id="wall"></div>
+
+  <div class="app" id="app">
+    <!-- Home Header -->
+    <div id="head">
+      <h1>MONOLITH</h1>
+      <div class="top">
+        <button id="menuBtn" data-ic="menuopen" aria-label="Menu"></button>
+        <label class="box">
+          <i data-ic="search"></i>
+          <input id="q" placeholder="Search songs" autocomplete="off">
+        </label>
+      </div>
+      <div class="tabrow">
+        <div class="tabs" id="tabs">
+          <button class="tab on" data-t="songs">Songs</button>
+          <button class="tab" data-t="playlists">Playlists</button>
+          <button class="tab" data-t="albums">Albums</button>
+          <button class="tab" data-t="folders">Folders</button>
+          <button class="tab" data-t="artists">Artists</button>
+        </div>
+        <button id="sort" data-ic="sort" aria-label="Sort"></button>
+      </div>
+    </div>
+
+    <!-- Main Views -->
+    <main>
+      <!-- Home -->
+      <div class="view on" id="v-home">
+        <div id="list"></div>
+      </div>
+
+      <!-- Equalizer -->
+      <div class="view" id="v-eq">
+        <div class="pad">
+          <div class="eqh">
+            <div>
+              <h2 class="big2">Equalizer</h2>
+              <p class="sub3">Shape the sound with Monolith</p>
+            </div>
+            <div class="eqr">
+              <small>Monolith</small>
+              <label class="tg"><input type="checkbox" id="eqon" checked></label>
+            </div>
+          </div>
+
+          <p class="sub3">Effects and tempo are shaping the current playback.</p>
+          <div class="prs" id="prs"></div>
+          <div class="eqb" id="eqb"></div>
+
+          <div class="card2">
+            <div class="fr">
+              <b>Preamp</b>
+              <span class="rset">
+                <span class="ac" id="prv">0.0 dB</span>
+                <button class="rbtn" id="prRst" data-ic="reset" aria-label="Reset preamp"></button>
+              </span>
+            </div>
+            <p class="sub3" id="hrn">Auto headroom keeps peaks below full scale.</p>
+            <div id="prsl"></div>
+            <div class="fr sm">
+              <span>−12 dB</span>
+              <span>0 dB default</span>
+              <span>0 dB</span>
+            </div>
+          </div>
+
+          <h3 class="h3">Playback shaping</h3>
+          <p class="sub3">Change speed while preserving pitch.</p>
+          <div class="card2">
+            <div class="fr">
+              <b>Tempo</b>
+              <span class="rset">
+                <span class="ac" id="tpv">100%</span>
+                <button class="rbtn" id="tpRst" data-ic="reset" aria-label="Reset tempo"></button>
+              </span>
+            </div>
+            <div id="tpsl"></div>
+            <div class="fr sm">
+              <span>30%</span>
+              <span>STUDIO</span>
+              <span>230%</span>
+            </div>
+          </div>
+
+          <h3 class="h3">Sound Effects</h3>
+          <div id="fxl"></div>
+
+          <h3 class="h3">Output device</h3>
+          <div class="srow">
+            <div>
+              <b>Phone speaker</b>
+              <p>Active audio output</p>
+            </div>
+            <span data-ic="volume"></span>
+          </div>
+
+          <div id="bands" hidden></div>
+          <div id="chips" hidden></div>
+          <div id="fxbox" hidden></div>
+        </div>
+      </div>
+
+      <!-- Settings -->
+      <div class="view" id="v-settings">
+        <div class="pad">
+          <h2 class="big2">Settings</h2>
+
+          <div class="srow">
+            <div>
+              <b>Dark theme</b>
+              <p>Pure black player surface</p>
+            </div>
+            <label class="tg"><input type="checkbox" id="sdark" checked></label>
+          </div>
+
+          <div class="set">
+            <b>Accent color</b>
+            <p>Use the app wallpaper or choose a color. Text contrast adjusts automatically.</p>
+            <div class="chips" id="accChips">
+              <button class="chip" data-a="default">Default</button>
+              <button class="chip on" data-a="wallpaper">Wallpaper</button>
+              <button class="chip" data-a="custom">Custom</button>
+            </div>
+          </div>
+
+          <div class="set">
+            <b>App wallpaper</b>
+            <p>JPG or PNG shown across Home, Player, Equalizer, Downloads and Settings</p>
+            <p id="wst">Default wallpaper is active</p>
+            <div class="two">
+              <button class="txt" id="wpRm">Default</button>
+              <label class="btn">Choose image<input type="file" accept="image/*" id="wpIn2"></label>
+            </div>
+          </div>
+
+          <div class="srow">
+            <div>
+              <b>Dynamic image colors</b>
+              <p>Match Player to album art and the sidebar to your photo. Otherwise use wallpaper colors.</p>
+            </div>
+            <label class="tg"><input type="checkbox" id="sdyn" checked></label>
+          </div>
+
+          <div class="srow">
+            <div>
+              <b>Default music player</b>
+              <p>Use Monolith for audio links and share flows</p>
+            </div>
+            <button class="btn" id="sdef">Set default</button>
+          </div>
+
+          <div class="srow">
+            <div>
+              <b>Refresh library</b>
+              <p>Rescan storage and update live changes</p>
+            </div>
+            <button class="btn" id="sref">Refresh</button>
+          </div>
+
+          <div class="srow">
+            <div>
+              <b>Add music</b>
+              <p>Pick songs or a folder from this device</p>
+            </div>
+            <label class="btn">Add<input type="file" accept="audio/*" multiple class="addIn"></label>
+          </div>
+
+          <div class="srow">
+            <div>
+              <b>Remove loaded songs</b>
+              <p id="clrSub">Remove all currently loaded songs from the library</p>
+            </div>
+            <button class="btn danger" id="sclr">Remove all</button>
+          </div>
+
+          <div class="srow">
+            <div>
+              <b>Double-tap seek</b>
+              <p>Skip backward or forward from the artwork</p>
+            </div>
+            <button class="txt" id="sdt">5s</button>
+          </div>
+
+          <div class="srow">
+            <div>
+              <b>Player volume slider</b>
+              <p>Show the volume control below the playback actions</p>
+            </div>
+            <label class="tg"><input type="checkbox" id="spvol" checked></label>
+          </div>
+
+          <div class="srow">
+            <div>
+              <b>Library scrollbar</b>
+              <p>Show a position indicator in scrollable library lists</p>
+            </div>
+            <label class="tg"><input type="checkbox" id="ssb" checked></label>
+          </div>
+
+          <div class="srow">
+            <div>
+              <b>Quick scroll buttons</b>
+              <p>Show top and bottom buttons when a list can scroll</p>
+            </div>
+            <label class="tg"><input type="checkbox" id="sqs"></label>
+          </div>
+
+          <div class="set">
+            <b>Sleep timer</b>
+            <p>Pause the current track when the timer ends</p>
+            <div class="chips" id="slUnit">
+              <button class="chip" data-su="s">Seconds</button>
+              <button class="chip on" data-su="m">Minutes</button>
+              <button class="chip" data-su="h">Hours</button>
+            </div>
+            <div class="two">
+              <div class="fld">
+                <span id="slLbl">Minutes</span>
+                <input id="slm" type="number" value="30" min="1">
+              </div>
+              <button class="btn" id="slb">Start</button>
+            </div>
+            <p class="sub3" id="slHint">Choose 1 to 720 minutes (up to 12 hours).</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- User Profile -->
+      <div class="view" id="v-user">
+        <div class="pad">
+          <div class="uh">
+            <div>
+              <h2 class="big2"><i data-ic="user"></i>User</h2>
+              <p class="sub3">Personalize your profile and sidebar.</p>
+            </div>
+            <button class="txt" id="uback">Back</button>
+          </div>
+
+          <div class="card2">
+            <div class="fld ufld">
+              <span>Name</span>
+              <input id="uname" maxlength="30">
+            </div>
+
+            <div class="ucard" id="ucard">
+              <img id="uimg" alt="">
+              <label class="cam">
+                <i data-ic="camera"></i>
+                <input type="file" accept="image/*" id="uin">
+              </label>
+              <div class="un" id="un2"></div>
+            </div>
+
+            <p class="sub3">Your photo is stored privately on this device. It is not uploaded to cloud backup.</p>
+
+            <div class="srow">
+              <div><b>Taller sidebar image</b></div>
+              <div class="chips" id="utall">
+                <button class="chip on" data-t="1">Taller</button>
+                <button class="chip" data-t="0">Standard</button>
+              </div>
+            </div>
+
+            <p class="sub3">Move the image to reposition it. Use the slider to zoom.</p>
+            <div class="urow">
+              <div id="uzoom"></div>
+              <button id="urst" data-ic="reset" aria-label="Reset"></button>
+            </div>
+
+            <button class="btn wide" id="usave">Save profile</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Downloads -->
+      <div class="view" id="v-dl">
+        <div class="pad">
+          <div class="dlhead">
+            <span data-ic="dl"></span>
+            <h2 class="big2">Downloads</h2>
+          </div>
+          <p class="sub3">Save music from a direct audio link, or add files from this device.</p>
+
+          <div class="card2">
+            <label class="fldp">
+              <i data-ic="link"></i>
+              <input id="dlink" placeholder="Media link" autocomplete="off">
+            </label>
+            <div class="two dlact">
+              <button class="btn" id="dgo">Download</button>
+              <label class="btn">Add songs<input type="file" accept="audio/*" multiple class="addIn"></label>
+            </div>
+          </div>
+
+          <div id="dstat" class="card2" style="display:none"></div>
+        </div>
+        <div id="dlist"></div>
+      </div>
+
+      <div id="sbar"><i></i></div>
+      <div class="qsb">
+        <button id="qtop" aria-label="Scroll to top">↑</button>
+        <button id="qbot" aria-label="Scroll to bottom">↓</button>
+      </div>
+    </main>
+
+    <!-- Mini Player -->
+    <div class="mini" id="mini">
+      <div class="bar" id="bar">
+        <i class="f" id="bf"></i>
+        <i class="r" id="br"></i>
+        <b></b>
+      </div>
+      <div class="mrow" id="mrow">
+        <div class="art" id="mArt"></div>
+        <div class="mtx">
+          <div class="t" id="mt">Nothing playing</div>
+          <div class="s" id="ms"></div>
+        </div>
+        <div class="bt">
+          <button class="pv" data-ic="prev" aria-label="Previous"></button>
+          <button class="ppb" data-ic="play" aria-label="Play or pause"></button>
+          <button class="nx" data-ic="next" aria-label="Next"></button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Player Overlay Sheet (Album art theme scoped ONLY here) -->
+    <div id="pwrap">
+      <div class="view" id="v-player">
+        <div class="pw">
+          <div class="phead">
+            <button id="pmenu" data-ic="menuopen" aria-label="Menu"></button>
+            <div class="ptitle">MONOLITH</div>
+            <button id="outb" data-ic="speaker" aria-label="Output"></button>
+            <button id="vol" data-ic="volume" aria-label="Volume"></button>
+          </div>
+
+          <div class="artwrap" id="artWrap">
+            <div class="art big" id="bigArt"></div>
+            <div id="vbox"><div class="vtr"><i></i></div></div>
+
+            <!-- In-Artwork Lyrics Card -->
+            <div id="lyr">
+              <div class="lbg" id="lbg"></div>
+              <div class="lh">
+                <b>Lyrics</b>
+                <button id="lyrFull" data-ic="expand" aria-label="Fullscreen"></button>
+                <button id="lyrX" data-ic="close" aria-label="Close"></button>
+              </div>
+              <div class="lsub">
+                <span id="lyrSub"></span>
+                <button class="txt" id="lyrEdit">Edit</button>
+              </div>
+              <div id="lyrBody"></div>
+              <button class="txt" id="lopt">Lyrics options</button>
+              <button id="dimX" data-ic="close" aria-label="Close"></button>
+            </div>
+          </div>
+
+          <div class="acts" id="acts">
+            <button class="cb" id="fav"></button>
+            <button class="cb" id="qbtn"></button>
+            <button class="cb" id="pdots" data-ic="dots" aria-label="More"></button>
+
+            <div id="tbar">
+              <div class="tbs" id="tbs"></div>
+              <div class="tbd"></div>
+              <button class="tbe" id="tbEdit">
+                <i data-ic="pencil"></i>
+                <span>Edit</span>
+              </button>
+              <button class="tbx" id="tbX" data-ic="close" aria-label="Close toolbar"></button>
+            </div>
+          </div>
+
+          <div class="vrow" id="vrow">
+            <i id="vic" data-ic="volume"></i>
+            <div id="vsl" class="vsl"></div>
+          </div>
+
+          <div class="pt" id="pt">Nothing playing</div>
+          <div class="pa" id="pa"></div>
+
+          <div class="sk" id="sk">
+            <i class="a" id="sa"></i>
+            <u></u>
+            <i class="b" id="sb"><s></s></i>
+          </div>
+          <div class="times">
+            <span id="tc">0:00</span>
+            <span id="td">0:00</span>
+          </div>
+
+          <div class="ctl">
+            <button class="cb" id="shuf" data-ic="shuffle" aria-label="Shuffle"></button>
+            <button class="cb pv" data-ic="prev" aria-label="Previous"></button>
+            <button class="pp ppb" aria-label="Play or pause"></button>
+            <button class="cb nx" data-ic="next" aria-label="Next"></button>
+            <button class="cb" id="rep" data-ic="repeat" aria-label="Repeat"></button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bottom Navigation -->
+    <div class="nav" id="nav">
+      <button data-v="home" class="on"><span class="pill" data-ic="home"></span>Home</button>
+      <button data-v="player"><span class="pill" data-ic="note"></span>Player</button>
+      <button data-v="eq"><span class="pill" data-ic="eq"></span>Equalizer</button>
+      <button data-v="dl"><span class="pill" data-ic="dl"></span>Downloads</button>
+    </div>
+
+    <!-- Sidebar Drawer (Photo theme scoped ONLY here + live touch drag) -->
+    <div id="scrim"></div>
+    <div id="drawer">
+      <h1>MONOLITH</h1>
+      <div class="dsub">YOUR SPACE FOR SOUND</div>
+      <div id="dcard">
+        <img id="dimg" alt="">
+        <button id="dedit" data-ic="pencil" aria-label="Edit profile"></button>
+        <div id="dname"></div>
+      </div>
+      <button data-go="user"><i data-ic="user"></i>User</button>
+      <button data-go="home" class="on"><i data-ic="home"></i>Home</button>
+      <button data-go="eq"><i data-ic="eq"></i>Equalizer</button>
+      <button data-go="settings"><i data-ic="gear"></i>Settings</button>
+    </div>
+  </div>
+
+  <!-- Overlays -->
+  <div id="pscr"></div>
+  <div id="pop"></div>
+  <div class="toast" id="toast"></div>
+  <div class="sheet" id="sheet"><div></div></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
