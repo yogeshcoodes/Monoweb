@@ -2,7 +2,12 @@ const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const root = document.documentElement.style;
 
-const fit = () => root.setProperty('--u', Math.min(document.documentElement.clientWidth || innerWidth, 520) / 411 + 'px');
+const fit = () => {
+  let w = Math.min(document.documentElement.clientWidth || innerWidth, 520);
+  const land = screen.orientation && screen.orientation.type.startsWith('landscape');
+  if (land && innerHeight < 600) w = Math.min(w, Math.max(340, innerHeight * .9));
+  root.setProperty('--u', w / 411 + 'px');
+};
 fit();
 addEventListener('resize', fit);
 
@@ -61,7 +66,7 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;',
 
 /* Storage (IndexedDB, fails gracefully) */
 const idb = new Promise(r => {
-  setTimeout(() => r(null), 2000);
+  setTimeout(() => r(null), 8000);
   try {
     const q = indexedDB.open('monolith', 1);
     q.onupgradeneeded = () => {
@@ -101,7 +106,39 @@ audio.preload = 'metadata';
 const byId = id => lib.find(t => t.id === id);
 const savePl = () => db('kv', 'readwrite', s => s.put(pls, 'pl'));
 const art = t => t && t.curl ? `<img src="${t.curl}" alt="">` : ic('note');
-const prep = t => { t.curl = t.cover ? URL.createObjectURL(t.cover) : null; };
+
+// Object URLs are valid only for the current page lifetime. Never trust one
+// restored from IndexedDB or any other persisted record.
+const liveObjectUrls = new Set();
+function makeLocalUrl(blob) {
+  if (!blob) return null;
+  const url = URL.createObjectURL(blob);
+  liveObjectUrls.add(url);
+  return url;
+}
+function releaseLocalUrl(url) {
+  if (!url) return;
+  try { URL.revokeObjectURL(url); } catch (e) {}
+  liveObjectUrls.delete(url);
+}
+function audioUrl(t) {
+  if (!t || !t.blob) throw new Error('Song audio data is missing');
+  if (t.url && liveObjectUrls.has(t.url)) return t.url;
+  t.url = makeLocalUrl(t.blob);
+  return t.url;
+}
+const prep = t => {
+  // Old versions persisted blob: URLs. They become invalid after reload.
+  t.url = null;
+  t.curl = t.cover ? makeLocalUrl(t.cover) : null;
+};
+function songRecord(t) {
+  const saved = { ...t };
+  delete saved.url;
+  delete saved.curl;
+  if (!saved.dur) delete saved.dur;
+  return saved;
+}
 
 /* ID3v2 Tags + Cover Art */
 const dec = b => new TextDecoder(['iso-8859-1', 'utf-16', 'utf-16be', 'utf-8'][b[0]] || 'utf-8')
@@ -155,13 +192,18 @@ function toast(m) {
   tt = setTimeout(() => t.classList.remove('on'), 2800);
 }
 
+const durPending = new WeakSet();
 function getDur(t) {
-  if (t.dur != null) return;
-  t.dur = 0;
+  if (t.dur > 0 || durPending.has(t)) return;
+  durPending.add(t);
   const a = new Audio();
   a.preload = 'metadata';
-  a.onloadedmetadata = () => { t.dur = a.duration || 0; a.removeAttribute('src'); };
-  a.src = t.url || (t.url = URL.createObjectURL(t.blob));
+  a.onloadedmetadata = () => {
+    t.dur = isFinite(a.duration) ? a.duration : 0;
+    a.removeAttribute('src');
+    if (t.dur && lib.includes(t)) db('songs', 'readwrite', x => x.put(songRecord(t)));
+  };
+  try { a.src = audioUrl(t); } catch (e) {}
 }
 
 function updClearSub() {
@@ -178,7 +220,7 @@ async function add(files) {
   if (!files.length) { toast('No file received - the picker may be blocked here'); return; }
   let ok = 0;
   for (const f of files) {
-    if (f.type && !f.type.startsWith('audio') && !/\.(mp3|m4a|flac|wav|ogg|opus|aac|weba)$/i.test(f.name)) continue;
+    if (!f.type.startsWith('audio') && !/\.(mp3|m4a|flac|wav|ogg|opus|aac|weba)$/i.test(f.name)) continue;
     try {
       const g = await tags(f);
       const p = (f.webkitRelativePath || '').split('/');
@@ -196,13 +238,16 @@ async function add(files) {
       lib.push(r);
       ok++;
       getDur(r);
-      db('songs', 'readwrite', x => x.put(r));
+      // Persist the Blob, metadata and cover only. blob: URLs are runtime-only.
+      const savedSong = songRecord(r);
+      db('songs', 'readwrite', x => x.put(savedSong)).then(k => { if (k === undefined) toast('Storage is full or blocked: song will not survive a reload'); });
     } catch (e) {}
   }
   render();
   updClearSub();
   if (cur == null && lib.length) setCur(lib[0].id, false);
   toast(ok ? 'Added ' + ok + ' song' + (ok > 1 ? 's' : '') : 'No audio files found');
+  return ok;
 }
 
 document.addEventListener('change', e => {
@@ -220,8 +265,8 @@ async function clearLoadedSongs() {
   audio.load();
   lib.forEach(t => {
     try {
-      if (t.url) URL.revokeObjectURL(t.url);
-      if (t.curl) URL.revokeObjectURL(t.curl);
+      releaseLocalUrl(t.url);
+      releaseLocalUrl(t.curl);
     } catch (e) {}
   });
   lib = [];
@@ -293,13 +338,14 @@ function del(id) {
   const old = byId(id);
   if (old) {
     try {
-      if (old.url) URL.revokeObjectURL(old.url);
-      if (old.curl) URL.revokeObjectURL(old.curl);
+      releaseLocalUrl(old.url);
+      releaseLocalUrl(old.curl);
     } catch (e) {}
   }
   lib = lib.filter(t => t.id !== id);
   pls.forEach(p => { p.ids = p.ids.filter(x => x !== id); });
   queue = queue.filter(x => x !== id);
+  sel.delete(id);
   db('songs', 'readwrite', s => s.delete(id));
   savePl();
   if (was) {
@@ -386,6 +432,7 @@ function trackMenu(id, a) {
   } else {
     it.push({
       l: 'Play next', i: 'next', f: () => {
+        if (id === cur) return toast('Already playing');
         if (!queue.includes(cur)) queue = lib.map(x => x.id);
         queue = queue.filter(x => x !== id);
         queue.splice(queue.indexOf(cur) + 1, 0, id);
@@ -411,7 +458,7 @@ function playCol(t, k) {
 }
 
 function nextCol(t, k) {
-  const ids = colT(t, k).map(x => x.id);
+  const ids = colT(t, k).map(x => x.id).filter(i => i !== cur);
   if (!queue.includes(cur)) queue = lib.map(x => x.id);
   queue = queue.filter(i => !ids.includes(i));
   queue.splice(queue.indexOf(cur) + 1, 0, ...ids);
@@ -511,7 +558,7 @@ function clk2(e) {
       { l: 'Play next', i: 'next', f: () => nextCol(t, key) }
     ]);
   }
-  if (g('[data-back]')) { open = null; return render(); }
+  if (g('[data-back]')) { open = null; sel.clear(); return render(); }
   if (g('[data-del]')) { pls.splice(+open.k, 1); savePl(); open = null; return render(); }
   if (g('[data-new]')) return ask('Create playlist', n => { pls.push({ n, ids: [] }); savePl(); render(); });
   if (x = g('[data-pl]')) { open = { t: 'p', k: x.dataset.pl }; return render(); }
@@ -614,20 +661,28 @@ function setCur(id, go) {
   const t = byId(id);
   if (!t) return;
   cur = id;
-  if (!t.url) t.url = URL.createObjectURL(t.blob);
-  audio.src = t.url;
+  try {
+    audio.src = audioUrl(t);
+  } catch (error) {
+    console.error('MONOLITH could not create a playable URL for this song:', error);
+    toast('Song file is missing from the library. Re-add the original audio file.');
+    return;
+  }
   ui();
   render();
   if (go) start();
 }
 
 function start() {
-  ensureAudioContext();
-  initAudio();
-  ctx && ctx.state === 'suspended' && ctx.resume();
-  audio.play().catch(e => {
-    if (e && e.name !== 'AbortError') toast('Playback could not start');
-  });
+  if (G.ok || processingWanted()) ensureAudioContext();
+  audio.muted = false;
+  const play = audio.play();
+  if (play && typeof play.catch === 'function') {
+    play.catch(e => {
+      if (e && e.name === 'NotAllowedError') toast('Tap play again to start audio');
+      else if (e && e.name !== 'AbortError') toast('Playback could not start');
+    });
+  }
 }
 
 function step(d) {
@@ -654,7 +709,16 @@ audio.onplay = audio.onpause = icons;
 icons();
 audio.onended = () => rep ? (audio.currentTime = 0, start()) : step(1);
 audio.onerror = () => {
-  if (audio.currentSrc) toast('Could not play this audio file');
+  if (!audio.currentSrc) return;
+  const mediaError = audio.error;
+  console.error('MONOLITH audio source failed:', {
+    code: mediaError ? mediaError.code : null,
+    message: mediaError ? mediaError.message : '',
+    currentSrc: audio.currentSrc,
+    networkState: audio.networkState,
+    readyState: audio.readyState
+  });
+  toast('Could not play this audio file. Check the Console for details.');
 };
 audio.addEventListener('loadstart', () => { audio._c = false; });
 audio.addEventListener('play', () => {
@@ -762,12 +826,14 @@ function wall(blob, save) {
   const u = URL.createObjectURL(blob), im = new Image();
   im.onload = () => {
     $('#wall').style.backgroundImage = `url(${u})`;
+    if (wallUrl) URL.revokeObjectURL(wallUrl);
+    wallUrl = u;
     lastImg = im;
     if (accMode === 'wallpaper') accent(im);
     if (save) db('kv', 'readwrite', s => s.put(blob, 'wall'));
     $('#wst').textContent = 'Custom wallpaper is active';
   };
-  im.onerror = () => toast('Could not load that image');
+  im.onerror = () => { URL.revokeObjectURL(u); toast('Could not load that image'); };
   im.src = u;
 }
 
@@ -965,16 +1031,19 @@ async function findSyncedLyr(t) {
     const r = await fetch('https://lrclib.net/api/search?q=' + q);
     if (!r.ok) throw 0;
     const arr = await r.json();
+    if (byId(t.id) !== t) return;
     const hit = arr.find(x => x.syncedLyrics) || arr.find(x => x.plainLyrics);
     if (hit) {
       t.lrc = hit.syncedLyrics || hit.plainLyrics;
-      db('songs', 'readwrite', x => x.put(t));
+      db('songs', 'readwrite', x => x.put(songRecord(t)));
+      if (cur !== t.id) return;
       drawLyr();
       toast('Lyrics loaded');
       return;
     }
     throw 0;
   } catch (e) {
+    if (cur !== t.id) return;
     drawLyr('search');
     toast('No synced lyrics found online');
   }
@@ -990,7 +1059,7 @@ function drawLyr(mode) {
     $('#lopt').style.display = 'none';
     b.innerHTML = `<textarea id="lta" placeholder="Paste lyrics. For synced lyrics use lines like [01:23.45] text">${esc(t.lrc || '')}</textarea><div class="two" style="justify-content:center;margin-top:calc(var(--u)*10)"><button class="txt" id="lcn">Cancel</button><button class="btn" id="lsv">Save</button></div>`;
     $('#lcn').onclick = () => drawLyr();
-    $('#lsv').onclick = () => { t.lrc = $('#lta').value; db('songs', 'readwrite', x => x.put(t)); drawLyr(); };
+    $('#lsv').onclick = () => { t.lrc = $('#lta').value; if (byId(t.id) === t) db('songs', 'readwrite', x => x.put(songRecord(t))); drawLyr(); };
     return;
   }
   if (mode === 'search') {
@@ -1077,6 +1146,7 @@ const ACT = {
       if (cur == null) return;
       open = null;
       tab = 'songs';
+      $('#q').value = '';
       $$('.tab').forEach(x => x.classList.toggle('on', x.dataset.t === 'songs'));
       show('home');
       render();
@@ -1136,7 +1206,7 @@ function ui() {
   $('#pa').textContent = t ? t.artist : '';
   applyPlayerTheme();
   drawActs();
-  if (t && $('#lyr').classList.contains('on')) drawLyr();
+  if (t && $('#lyr').classList.contains('on') && !$('#lta')) drawLyr();
   if (t && 'mediaSession' in navigator) {
     try {
       navigator.mediaSession.metadata = new MediaMetadata({
@@ -1211,6 +1281,7 @@ $('#bigArt').addEventListener('pointerup', e => {
 
 /* Equalizer UI + Web Audio DSP Engine */
 let ctx, filters = [];
+let wallUrl = '';
 const fx = { bass: false, loud: false, rev: false, mix: .4, room: 'Cathedral', voc: false, comp: false, d3: false, boost: 12, red: -3 };
 const ROOMS = { Room: [.4, 3], Studio: [.8, 2.5], Cave: [2.5, 2], Hall: [3, 2.2], Cathedral: [5, 1.8], Club: [1.2, 3] };
 const EQ9 = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000];
@@ -1312,173 +1383,240 @@ $('#rg').onclick = e => {
   fxApply(true);
 };
 
-/* DSP Engine */
+/* DSP Engine — one persistent Web Audio graph */
 const BQ = { Q: 1.41, bassHz: 90, bassDb: 6, vocHz: 3000, vocDb: 3, vocQ: .9, K3D: 1.35 };
-const RV = { Room: [.45, 2.2, .004, .55], Studio: [.9, 2.4, .008, .5], Cave: [2.6, 1.6, .02, .3], Hall: [3.2, 1.8, .025, .4], Cathedral: [5.2, 1.5, .03, .28], Club: [1.3, 2.8, .006, .45] };
-let compKey = '', NRM = { s: 0, n: 0, pk: 0 };
+const RV = {
+  Room: [.45, 2.2, .004, .55],
+  Studio: [.9, 2.4, .008, .5],
+  Cave: [2.6, 1.6, .02, .3],
+  Hall: [3.2, 1.8, .025, .4],
+  Cathedral: [5.2, 1.5, .03, .28],
+  Club: [1.3, 2.8, .006, .45]
+};
+
+let mediaSource = null;
+let contextResume = null;
+let NRM = { s: 0, n: 0, pk: 0 };
+
 const dbv = d => Math.pow(10, d / 20);
-const sm = (q, v, t) => q.setTargetAtTime(v, ctx.currentTime, t || .03);
+const sm = (param, value, time = .03) => {
+  if (!param || !ctx) return;
+  try {
+    param.setTargetAtTime(value, ctx.currentTime, Math.max(.001, time));
+  } catch (e) {
+    try { param.value = value; } catch (x) {}
+  }
+};
+
+function processingWanted() {
+  const eqActive = eq.on && (eq.pre !== 0 || eq.g.some(v => v !== 0));
+  return eqActive || fx.bass || fx.voc || fx.comp || fx.loud || fx.d3 || fx.rev;
+}
 
 function bqMag(type, f0, Q, g, sr, f) {
-  const A = Math.pow(10, g / 40), w0 = 2 * Math.PI * f0 / sr, c = Math.cos(w0), s = Math.sin(w0);
+  const A = Math.pow(10, g / 40), w0 = 2 * Math.PI * f0 / sr;
+  const c = Math.cos(w0), sn = Math.sin(w0);
   let b0, b1, b2, a0, a1, a2;
   if (type === 'peak') {
-    const al = s / (2 * Q);
+    const al = sn / (2 * Q);
     b0 = 1 + al * A; b1 = -2 * c; b2 = 1 - al * A;
     a0 = 1 + al / A; a1 = -2 * c; a2 = 1 - al / A;
   } else {
-    const al = s / 2 * Math.SQRT2, r = 2 * Math.sqrt(A) * al;
-    b0 = A * ((A + 1) - (A - 1) * c + r); b1 = 2 * A * ((A - 1) - (A + 1) * c); b2 = A * ((A + 1) - (A - 1) * c - r);
-    a0 = (A + 1) + (A - 1) * c + r; a1 = -2 * ((A - 1) + (A + 1) * c); a2 = (A + 1) + (A - 1) * c - r;
+    const al = sn / 2 * Math.SQRT2, r = 2 * Math.sqrt(A) * al;
+    b0 = A * ((A + 1) - (A - 1) * c + r);
+    b1 = 2 * A * ((A - 1) - (A + 1) * c);
+    b2 = A * ((A + 1) - (A - 1) * c - r);
+    a0 = (A + 1) + (A - 1) * c + r;
+    a1 = -2 * ((A - 1) + (A + 1) * c);
+    a2 = (A + 1) + (A - 1) * c - r;
   }
-  const w = 2 * Math.PI * f / sr, c1 = Math.cos(w), s1 = Math.sin(w), c2 = Math.cos(2 * w), s2 = Math.sin(2 * w);
-  const nr = b0 + b1 * c1 + b2 * c2, ni = -(b1 * s1 + b2 * s2), dr = a0 + a1 * c1 + a2 * c2, di = -(a1 * s1 + a2 * s2);
-  return Math.sqrt((nr * nr + ni * ni) / (dr * dr + di * di));
+  const w = 2 * Math.PI * f / sr;
+  const c1 = Math.cos(w), s1 = Math.sin(w), c2 = Math.cos(2 * w), s2 = Math.sin(2 * w);
+  const nr = b0 + b1 * c1 + b2 * c2, ni = -(b1 * s1 + b2 * s2);
+  const dr = a0 + a1 * c1 + a2 * c2, di = -(a1 * s1 + a2 * s2);
+  return Math.sqrt((nr * nr + ni * ni) / Math.max(1e-12, dr * dr + di * di));
 }
 
 function headroom(sr) {
-  if (!eq.on) return 1;
-  const L = [];
-  EQ9.forEach((f, i) => { if (eq.g[i]) L.push(['peak', f, BQ.Q, eq.g[i]]); });
-  if (fx.bass) L.push(['low', BQ.bassHz, 1, BQ.bassDb]);
-  if (fx.voc) L.push(['peak', BQ.vocHz, BQ.vocQ, BQ.vocDb]);
-  if (!L.length) return 1;
-  let pk = 1;
+  const active = [];
+  if (eq.on) {
+    EQ9.forEach((f, i) => {
+      if (eq.g[i]) active.push(['peak', f, BQ.Q, eq.g[i]]);
+    });
+  }
+  if (fx.bass) active.push(['low', BQ.bassHz, 1, BQ.bassDb]);
+  if (fx.voc) active.push(['peak', BQ.vocHz, BQ.vocQ, BQ.vocDb]);
+  if (!active.length) return 1;
+
+  let peak = 1;
   for (let i = 0; i < 400; i++) {
     const f = 20 * Math.pow(1000, i / 399);
-    let m = 1;
-    for (const x of L) m *= bqMag(x[0], x[1], x[2], x[3], sr, f);
-    if (m > pk) pk = m;
+    let magnitude = 1;
+    for (const band of active) magnitude *= bqMag(band[0], band[1], band[2], band[3], sr, f);
+    if (magnitude > peak) peak = magnitude;
   }
-  return 1 / pk;
+  return 1 / peak;
 }
 
 function satCurve() {
-  const n = 8192, c = new Float32Array(n), t = .89;
+  const n = 8192, curve = new Float32Array(n), threshold = .89;
   for (let i = 0; i < n; i++) {
     const x = i / (n - 1) * 2 - 1, a = Math.abs(x);
-    c[i] = a <= t ? x : Math.sign(x) * (t + (1 - t) * Math.tanh((a - t) / (1 - t)));
+    curve[i] = a <= threshold
+      ? x
+      : Math.sign(x) * (threshold + (1 - threshold) * Math.tanh((a - threshold) / (1 - threshold)));
   }
-  return c;
+  return curve;
 }
 
-function irb(n) {
-  const [sec, dec, pre, damp] = RV[n], sr = ctx.sampleRate, p0 = Math.floor(sr * pre);
-  const len = Math.floor(sr * sec) + p0, b = ctx.createBuffer(2, len, sr);
-  for (let c = 0; c < 2; c++) {
-    const d = b.getChannelData(c);
-    let y = 0;
-    for (let i = p0; i < len; i++) {
-      const t = (i - p0) / (len - p0);
-      const env = Math.pow(1 - t, dec) * Math.exp(-3 * t);
-      const al = Math.max(.04, damp * (1 - .85 * t));
-      y += ((Math.random() * 2 - 1) - y) * al;
-      d[i] = y * env * Math.min(1, (i - p0) / (sr * .004));
+function irb(name) {
+  const preset = RV[name] || RV.Cathedral;
+  const [seconds, decay, preDelay, damping] = preset;
+  const sampleRate = ctx.sampleRate, offset = Math.floor(sampleRate * preDelay);
+  const length = Math.max(1, Math.floor(sampleRate * seconds) + offset);
+  const buffer = ctx.createBuffer(2, length, sampleRate);
+
+  for (let channel = 0; channel < 2; channel++) {
+    const data = buffer.getChannelData(channel);
+    let smooth = 0;
+    for (let i = offset; i < length; i++) {
+      const t = (i - offset) / Math.max(1, length - offset);
+      const envelope = Math.pow(1 - t, decay) * Math.exp(-3 * t);
+      const alpha = Math.max(.04, damping * (1 - .85 * t));
+      smooth += ((Math.random() * 2 - 1) - smooth) * alpha;
+      data[i] = smooth * envelope * Math.min(1, (i - offset) / (sampleRate * .004));
     }
   }
-  return b;
+  return buffer;
 }
 
-function dspBuild(src, out) {
-  let n = src;
-  const A = x => { n.connect(x); n = x; return x; };
-  const C = (t, f, q) => { const b = ctx.createBiquadFilter(); b.type = t; b.frequency.value = f; if (q) b.Q.value = q; return b; };
-  G.pre = A(ctx.createGain());
-  const up = A(ctx.createGain());
-  up.channelCount = 2; up.channelCountMode = 'explicit'; up.channelInterpretation = 'speakers';
-  filters = EQ9.map(f => A(C('peaking', f, BQ.Q)));
-  G.bass = A(C('lowshelf', BQ.bassHz));
-  G.voc = A(C('peaking', BQ.vocHz, BQ.vocQ));
-  const sp = ctx.createChannelSplitter(2), mg = ctx.createChannelMerger(2);
-  n.connect(sp);
-  G.w = [[0, 0], [1, 0], [1, 1], [0, 1]].map(([i, o]) => { const g = ctx.createGain(); sp.connect(g, i); g.connect(mg, 0, o); return g; });
-  G.w[1].gain.value = 0; G.w[3].gain.value = 0;
-  n = mg;
-  G.comp = A(ctx.createDynamicsCompressor());
-  G.cg = A(ctx.createGain());
-  G.lvl = A(ctx.createGain());
-  G.dg = ctx.createGain(); G.wg = ctx.createGain(); G.wg.gain.value = 0;
-  G.cv = ctx.createConvolver(); G.cv.normalize = true;
-  G.mix = ctx.createGain();
-  n.connect(G.dg); G.dg.connect(G.mix);
-  n.connect(G.cv); G.cv.connect(G.wg); G.wg.connect(G.mix);
-  n = G.mix;
-  G.sA = ctx.createGain();
-  G.sat = ctx.createWaveShaper(); G.sat.curve = satCurve(); G.sat.oversample = 'none';
-  G.sB = ctx.createGain(); G.sB.gain.value = 0;
-  n.connect(G.sA); G.sA.connect(out);
-  n.connect(G.sat); G.sat.connect(G.sB); G.sB.connect(out);
-  const hs = C('highshelf', 1681); hs.gain.value = 4;
-  const hp = C('highpass', 38, .5);
-  G.cg.connect(hs); hs.connect(hp);
-  G.an = ctx.createAnalyser(); G.an.fftSize = 2048; hp.connect(G.an);
-  G.ap = ctx.createAnalyser(); G.ap.fftSize = 2048; G.cg.connect(G.ap);
-  G.b1 = new Float32Array(2048); G.b2 = new Float32Array(2048);
-  G.ok = 1;
+function dspBuild() {
+  const gain = () => ctx.createGain();
+  const bq = (type, freq, q) => {
+    const f = ctx.createBiquadFilter();
+    f.type = type; f.frequency.value = freq;
+    if (q !== undefined) f.Q.value = q;
+    return f;
+  };
+  G.pre = gain();
+  G.pre.channelCount = 2;
+  G.pre.channelCountMode = 'explicit';
+  filters = EQ9.map(f => bq('peaking', f, BQ.Q));
+  G.bass = bq('lowshelf', BQ.bassHz);
+  G.voc = bq('peaking', BQ.vocHz, BQ.vocQ);
+
+  G.split = ctx.createChannelSplitter(2);
+  G.merge = ctx.createChannelMerger(2);
+  const a = (1 + BQ.K3D) / (2 * BQ.K3D), b = (1 - BQ.K3D) / (2 * BQ.K3D);
+  G.w = [[0, 0, a], [1, 0, b], [1, 1, a], [0, 1, b]].map(([i, o, v]) => {
+    const g = gain();
+    g.gain.value = v;
+    G.split.connect(g, i);
+    g.connect(G.merge, 0, o);
+    return g;
+  });
+
+  G.comp = ctx.createDynamicsCompressor();
+  [['threshold', -20], ['knee', 18], ['ratio', 2.5], ['attack', .012], ['release', .22]]
+    .forEach(([k, v]) => { G.comp[k].value = v; });
+  G.cg = gain();
+  G.cg.gain.value = dbv(1.5);
+  G.lvl = gain();
+  G.dg = gain();
+  G.wg = gain();
+  G.cv = ctx.createConvolver();
+  G.sat = ctx.createWaveShaper();
+  G.sat.curve = satCurve();
+  G.out = gain();
+
+  G.shelf = bq('highshelf', 1681);
+  G.shelf.gain.value = 4;
+  G.hp = bq('highpass', 38, .5);
+  G.an = ctx.createAnalyser();
+  G.ap = ctx.createAnalyser();
+  G.an.fftSize = G.ap.fftSize = 2048;
+  G.shelf.connect(G.hp);
+  G.hp.connect(G.an);
+  G.b1 = new Float32Array(2048);
+  G.b2 = new Float32Array(2048);
+  G.key = null;
 }
 
-function dspApply(room) {
-  if (!G.ok) return 1;
-  const on = eq.on, hr = headroom(ctx.sampleRate), k = BQ.K3D;
-  const a = (1 + k) / (2 * k), b = (1 - k) / (2 * k), w3 = on && fx.d3;
-  sm(G.pre.gain, on ? hr * dbv(eq.pre) : 1);
-  filters.forEach((f, i) => sm(f.gain, on ? eq.g[i] : 0));
-  sm(G.bass.gain, on && fx.bass ? BQ.bassDb : 0);
-  sm(G.voc.gain, on && fx.voc ? BQ.vocDb : 0);
-  sm(G.w[0].gain, w3 ? a : 1); sm(G.w[2].gain, w3 ? a : 1);
-  sm(G.w[1].gain, w3 ? b : 0); sm(G.w[3].gain, w3 ? b : 0);
-  compSet(on && fx.comp);
-  const m = on && fx.rev ? fx.mix : 0;
-  sm(G.dg.gain, Math.cos(m * Math.PI / 2));
-  sm(G.wg.gain, Math.sin(m * Math.PI / 2));
-  if (room || !G.cv.buffer) G.cv.buffer = irb(fx.room);
-  if (!(on && fx.loud)) sm(G.lvl.gain, 1, .2);
-  const dirty = on && (eq.g.some(v => v) || fx.bass || fx.voc || fx.comp || fx.loud || fx.d3 || fx.rev || eq.pre < 0);
-  sm(G.sA.gain, dirty ? 0 : 1, .015);
-  sm(G.sB.gain, dirty ? 1 : 0, .015);
+/* One straight path: source -> only the stages that are switched on -> speakers */
+function route() {
+  const key = [fx.bass, fx.voc, fx.d3, fx.comp, fx.loud, fx.rev].map(Number).join('');
+  if (key === G.key) return;
+  G.key = key;
+
+  [mediaSource, G.pre, ...filters, G.bass, G.voc, G.merge, G.comp, G.cg, G.lvl, G.dg, G.cv, G.wg, G.sat, G.out]
+    .forEach(n => n.disconnect());
+
+  let node = mediaSource;
+  const add = (input, output = input) => { node.connect(input); node = output; };
+  add(G.pre);
+  filters.forEach(f => add(f));
+  if (fx.bass) add(G.bass);
+  if (fx.voc) add(G.voc);
+  if (fx.d3) add(G.split, G.merge);
+  if (fx.comp) { add(G.comp); add(G.cg); }
+  if (fx.loud) {
+    node.connect(G.shelf);
+    add(G.lvl);
+    node.connect(G.ap);
+  }
+  if (fx.rev) {
+    node.connect(G.dg);
+    node.connect(G.cv);
+    G.cv.connect(G.wg);
+    G.dg.connect(G.out);
+    node = G.wg;
+  }
+  if (fx.loud || fx.rev || fx.d3) add(G.sat);
+  node.connect(G.out);
+  G.out.connect(ctx.destination);
+}
+
+function dspApply(roomChanged = false) {
+  if (!G.ok || !ctx) return 1;
+  const hr = headroom(ctx.sampleRate);
+  G.pre.gain.value = hr * (eq.on ? dbv(eq.pre) : 1);
+  filters.forEach((f, i) => { f.gain.value = eq.on ? eq.g[i] : 0; });
+  G.bass.gain.value = BQ.bassDb;
+  G.voc.gain.value = BQ.vocDb;
+  const mix = Math.max(0, Math.min(1, fx.mix));
+  G.dg.gain.value = Math.cos(mix * Math.PI / 2);
+  G.wg.gain.value = Math.sin(mix * Math.PI / 2);
+  if (fx.rev && (roomChanged || !G.cv.buffer || G.room !== fx.room)) {
+    G.cv.buffer = irb(fx.room);
+    G.room = fx.room;
+  }
+  route();
   return hr;
 }
 
-function compSet(on) {
-  const p = on ? [-20, 18, 2.5, .012, .22] : [0, 0, 1, .003, .25], key = p.join(), c = G.comp;
-  c.threshold.value = p[0]; c.knee.value = p[1]; c.ratio.value = p[2]; c.attack.value = p[3]; c.release.value = p[4];
-  if (key !== compKey) {
-    compKey = key;
-    compComp(p).then(g => { if (compKey === key) sm(G.cg.gain, g, .05); }).catch(() => {});
-  }
-}
-
-async function compComp(p) {
-  const sr = ctx.sampleRate, N = Math.floor(sr * .8), oc = new OfflineAudioContext(1, N, sr);
-  const b = oc.createBuffer(1, N, sr), d = b.getChannelData(0), A = dbv(-60);
-  for (let i = 0; i < N; i++) d[i] = A * Math.sin(2 * Math.PI * 997 * i / sr);
-  const s = oc.createBufferSource(), c = oc.createDynamicsCompressor();
-  s.buffer = b;
-  [c.threshold, c.knee, c.ratio, c.attack, c.release].forEach((q, i) => { q.value = p[i]; });
-  s.connect(c); c.connect(oc.destination); s.start();
-  const r = (await oc.startRendering()).getChannelData(0);
-  let q = 0, m = 0;
-  for (let i = N >> 1; i < N; i++) { q += r[i] * r[i]; m++; }
-  return Math.min(4, Math.max(.1, (A / Math.SQRT2) / Math.sqrt(q / m)));
-}
-
 function normTick() {
-  if (!G.ok || audio.paused || !eq.on || !fx.loud) return;
+  if (!G.ok || audio.paused || !fx.loud) return;
   G.an.getFloatTimeDomainData(G.b1);
-  let q = 0;
-  for (let i = 0; i < 2048; i++) q += G.b1[i] * G.b1[i];
-  q /= 2048;
   G.ap.getFloatTimeDomainData(G.b2);
-  let p = 0;
-  for (let i = 0; i < 2048; i++) { const a = Math.abs(G.b2[i]); if (a > p) p = a; }
-  NRM.pk = Math.max(NRM.pk, p);
-  if (q > 2e-6) { NRM.s += q; NRM.n++; }
-  if (NRM.n >= 15) {
-    const L = -.691 + 10 * Math.log10(NRM.s / NRM.n), want = -16 - L;
-    const hr = Math.max(0, -20 * Math.log10(Math.max(NRM.pk, 1e-3)) - 3);
-    const g = Math.max(fx.red, Math.min(fx.boost, hr, want));
-    sm(G.lvl.gain, dbv(g), 1.2);
+
+  let square = 0, peak = 0;
+  for (let i = 0; i < G.b1.length; i++) {
+    square += G.b1[i] * G.b1[i];
+    peak = Math.max(peak, Math.abs(G.b2[i]));
   }
+  square /= G.b1.length;
+  if (square < 2e-6) return;
+
+  NRM.s += square;
+  NRM.n++;
+  NRM.pk = Math.max(NRM.pk, peak);
+  if (NRM.n < 15) return;
+
+  const level = -.691 + 10 * Math.log10(NRM.s / NRM.n);
+  const desired = -16 - level;
+  const peakLimit = Math.max(0, -20 * Math.log10(Math.max(NRM.pk, 1e-3)) - 3);
+  const gainDb = Math.max(fx.red, Math.min(fx.boost, peakLimit, desired));
+  sm(G.lvl.gain, dbv(gainDb), 1.2);
 }
 
 function normReset() {
@@ -1486,57 +1624,91 @@ function normReset() {
   if (G.ok) sm(G.lvl.gain, 1, .3);
 }
 
-let aOK = null, probing = false;
-function fxApply(room) {
-  if (!G.ok) return;
-  const hr = dspApply(room), h = $('#hrn');
-  if (h) {
-    h.textContent = hr < .999
-      ? 'Auto headroom ' + (20 * Math.log10(hr)).toFixed(1) + ' dB keeps peaks below full scale.'
-      : 'No boost applied, so no headroom is needed.';
-  }
+function updateHeadroomText(hr) {
+  const info = $('#hrn');
+  if (!info) return;
+  info.textContent = hr < .999
+    ? 'Auto headroom ' + (20 * Math.log10(hr)).toFixed(1) + ' dB keeps peaks below full scale.'
+    : 'No boost applied, so no headroom is needed.';
 }
 
 function initAudio() {
-  if (!ctx || G.ok || G.tried) return;
-  G.tried = 1;
-  let src;
-  try { src = ctx.createMediaElementSource(audio); } catch (e) { return; }
-  try { dspBuild(src, ctx.destination); fxApply(true); }
-  catch (e) { G.ok = 0; try { src.disconnect(); } catch (x) {} src.connect(ctx.destination); }
+  if (!ctx || ctx.state !== 'running' || G.ok || G.failed) return;
+  try {
+    dspBuild();
+    if (!mediaSource) mediaSource = ctx.createMediaElementSource(audio);
+    G.ok = true;
+    updateHeadroomText(dspApply(true));
+  } catch (error) {
+    G.ok = false;
+    G.failed = true;
+    if (mediaSource) { mediaSource.disconnect(); mediaSource.connect(ctx.destination); }
+    console.error('MONOLITH audio effects could not initialize:', error);
+    toast('Effects unavailable; normal song playback continues');
+  }
 }
 
 function ensureAudioContext() {
-  if (ctx) return ctx;
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return null;
-  ctx = new AC({ latencyHint: 'playback' });
+
+  if (!ctx) {
+    try { ctx = new AC(); }
+    catch (e) { return null; }
+
+    ctx.addEventListener('statechange', () => {
+      if (ctx && ctx.state === 'running') initAudio();
+    });
+  }
+
+  if (ctx.state === 'running') {
+    initAudio();
+  } else if (!contextResume) {
+    try {
+      contextResume = ctx.resume()
+        .then(() => {
+          if (ctx && ctx.state === 'running') initAudio();
+        })
+        .catch(error => {
+          console.warn('AudioContext resume was blocked:', error);
+        })
+        .finally(() => { contextResume = null; });
+    } catch (error) {
+      contextResume = null;
+    }
+  }
   return ctx;
 }
 
-async function probe() {
-  if (aOK !== null || probing) return;
-  probing = true;
-  try {
-    ensureAudioContext();
-    if (!ctx) throw new Error('Web Audio is unavailable');
-    await ctx.resume();
-    aOK = true;
-  } catch (e) {
-    aOK = false;
+/* Once effects are on, all sound goes through Web Audio, so keep its output alive */
+function reviveOutput() {
+  if (!ctx || !G.ok) return;
+  ctx.suspend().then(() => ctx.resume()).catch(() => {});
+}
+audio.addEventListener('playing', () => { if (ctx && G.ok && ctx.state !== 'running') ctx.resume().catch(() => {}); });
+if (navigator.mediaDevices) navigator.mediaDevices.addEventListener('devicechange', reviveOutput);
+
+function fxApply(roomChanged = false) {
+  // Critical playback rule: do not create a MediaElementSource just because
+  // the user clicked somewhere or pressed Play. Native HTMLAudio playback
+  // remains untouched until an EQ band/preamp or a sound effect is actually
+  // enabled. This prevents an unused/failed DSP graph from silencing songs.
+  if (G.ok) {
+    const hr = dspApply(roomChanged);
+    updateHeadroomText(hr);
+    if (ctx && ctx.state !== 'running') ensureAudioContext();
+    return;
   }
-  probing = false;
-  if (aOK) { initAudio(); ctx.resume(); }
-  else {
-    const q = document.createElement('p');
-    q.className = 'sub3 ac';
-    q.textContent = 'Audio effects are unavailable here: this browser view blocks audio processing for local files. Playback itself is unaffected.';
-    $('#v-eq .pad').prepend(q);
-    toast('Effects unavailable in this view');
+  if (G.failed || !processingWanted()) return;
+
+  const context = ensureAudioContext();
+  if (!context) {
+    toast('Audio effects are unavailable; normal playback is unchanged');
   }
 }
 
-['pointerup', 'click', 'keydown'].forEach(v => document.addEventListener(v, probe, { once: true }));
+// Do not initialize Web Audio on generic pointer/click/keyboard events or on
+// every play event. The first deliberate EQ/effect change is the only trigger.
 audio.addEventListener('loadstart', normReset);
 setInterval(normTick, 100);
 
@@ -1607,6 +1779,7 @@ $('#dgo').onclick = async () => {
   const u = $('#dlink').value.trim();
   if (!u) return;
   const st = $('#dstat');
+  $('#dgo').disabled = true;
   st.style.display = 'block';
   st.textContent = 'Checking media link\u2026';
   try {
@@ -1614,11 +1787,15 @@ $('#dgo').onclick = async () => {
     if (!r.ok) throw 0;
     const b = await r.blob();
     const n = decodeURIComponent(u.split('?')[0].split('/').pop()) || 'download.mp3';
-    await add([new File([b], n, { type: /^audio/.test(b.type) ? b.type : 'audio/mpeg' })]);
+    if (/^text\/|json|xml/.test(b.type)) throw 0;
+    const ok = await add([new File([b], n, { type: /^audio/.test(b.type) ? b.type : 'audio/mpeg' })]);
+    if (!ok) throw 0;
     st.textContent = 'Saved to library';
     $('#dlink').value = '';
   } catch (e) {
     st.textContent = 'Could not fetch that link here (the site blocks direct downloads). Use Add songs instead.';
+  } finally {
+    $('#dgo').disabled = false;
   }
 };
 
@@ -1646,9 +1823,9 @@ const pH = () => WR.clientHeight || innerHeight;
 function layoutP() {
   const n = $('#nav');
   if (!WR) return;
-  WR.style.bottom = n.offsetHeight + 'px';
+  WR.style.bottom = n.offsetHeight + (parseFloat(getComputedStyle($('#app')).paddingBottom) || 0) + 'px';
   const u = parseFloat(root.getPropertyValue('--u')) || 1;
-  const h = WR.clientHeight || innerHeight;
+  const h = (WR.clientHeight || innerHeight) - (parseFloat(getComputedStyle(PN).paddingTop) || 0);
   const reserve = (showPVol ? 426 : 380) * u;
   root.setProperty('--art', Math.max(150 * u, Math.min(308 * u, h - reserve)) + 'px');
   PN.classList.toggle('scr', h < 535 * u);
@@ -1809,6 +1986,7 @@ $('#drawer').onclick = e => {
     d = { id: e.pointerId, x: e.clientX, y: e.clientY, m: 0, last: e.clientY, lt: Date.now(), v: 0, pos: pH() };
   });
   mini.addEventListener('pointermove', e => {
+    if (d && e.pointerType === 'mouse' && !e.buttons) return end();
     if (!d || e.pointerId !== d.id || drawerDragging) return;
     const dx = e.clientX - d.x, dy = d.y - e.clientY;
     if (!d.m) {
@@ -1873,6 +2051,7 @@ $('#drawer').onclick = e => {
     }
   });
   PN.addEventListener('pointermove', e => {
+    if (d && e.pointerType === 'mouse' && !e.buttons) return end();
     if (!d || e.pointerId !== d.id || drawerDragging) return;
     const dx = e.clientX - d.x, dy = e.clientY - d.y;
     if (!d.m) {
@@ -1919,6 +2098,8 @@ const fitH = () => {
   fit();
   layoutP();
   scrollTo(0, 0);
+  closePop();
+  requestAnimationFrame(sbUpd);
 };
 fitH();
 addEventListener('resize', fitH);
@@ -1967,6 +2148,7 @@ $('#tabs').onclick = e => { const b = e.target.closest('.tab'); if (b) setTab(b.
     d = { id: e.pointerId, x: e.clientX, y: e.clientY, m: 0, v: 0, dx: 0, last: e.clientX, lt: Date.now() };
   });
   V.addEventListener('pointermove', e => {
+    if (d && e.pointerType === 'mouse' && !e.buttons) return end();
     if (!d || e.pointerId !== d.id || drawerDragging) return;
     const dx = e.clientX - d.x, dy = e.clientY - d.y;
     if (!d.m) {
@@ -2051,6 +2233,7 @@ $('#uin').onchange = e => {
   e.target.value = '';
   if (!f || !tmp) return;
   tmp.blob = f;
+  if (tmpUrl && tmpUrl !== uImg) URL.revokeObjectURL(tmpUrl);
   tmpUrl = URL.createObjectURL(f);
   const im = $('#uimg');
   im.src = tmpUrl;
@@ -2089,6 +2272,7 @@ $('#urst').onclick = () => {
 $('#usave').onclick = () => {
   if (!tmp) return;
   usr = { ...tmp, name: $('#uname').value.trim() };
+  if (uImg && uImg !== tmpUrl) URL.revokeObjectURL(uImg);
   uImg = tmpUrl;
   db('kv', 'readwrite', x => x.put(usr, 'user'));
   drawUser();
@@ -2101,8 +2285,18 @@ $('#dedit').onclick = e => { e.stopPropagation(); closeDrawer(); show('user'); }
 /* Boot */
 (async () => {
   const s = await db('songs', 'readonly', x => x.getAll()) || [];
+  const stale = s.filter(t => 'url' in t || 'curl' in t || t.dur === 0);
+  stale.forEach(t => { if (!t.dur) delete t.dur; });
   s.forEach(prep);
-  lib = s;
+  lib = s.concat(lib.filter(n => !s.some(o => o.id === n.id)));
+
+  // One-time-safe migration: remove obsolete runtime URLs from older records.
+  // The actual audio Blobs remain untouched in IndexedDB.
+  if (stale.length) {
+    await db('songs', 'readwrite', store => {
+      stale.forEach(track => store.put(songRecord(track)));
+    });
+  }
 
   const p = await db('kv', 'readonly', x => x.get('pl'));
   if (Array.isArray(p) && p.length) pls = p;
@@ -2139,3 +2333,16 @@ render();
 show('home');
 ui();
 setMode(accMode, false);
+
+/* Long-press selects, so block the native context menu on rows */
+$('#list').addEventListener('contextmenu', e => { if (e.target.closest('[data-id]')) e.preventDefault(); });
+
+/* Escape closes the top-most layer */
+addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if ($('#pop').classList.contains('on')) closePop();
+  else if (shEl.classList.contains('on')) shEl.classList.remove('on');
+  else if ($('#lyr').classList.contains('on')) closeLyrics();
+  else if (drawerOpen) closeDrawer();
+  else if (pOpen) closePlayer();
+});
