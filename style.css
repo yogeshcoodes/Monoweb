@@ -2254,3 +2254,23 @@ body.qs .qsb {
 #pop { max-height: calc(100% - 16px); overflow-y: auto; max-width: calc(100% - 16px); }
 .row { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 button:focus-visible, label:focus-within.btn { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Effect panels span the full width */
+.fxx { padding-left: 0; padding-right: 0; }
+
+/* Wallpaper stays inside the app column; outside is tinted by the accent */
+.wall { inset: 0 max(0px, calc(50% - 260px)); }
+body { background: color-mix(in srgb, var(--accent) 22%, #fff); }
+body.dk { background: color-mix(in srgb, var(--accent) 12%, #000); }
+body.haswall #v-player, body.dk.haswall #v-player {
+  background:
+    linear-gradient(180deg, rgba(16, 11, 10, .48), rgba(14, 10, 9, .68)) top / 100% var(--wh) no-repeat,
+    var(--wallimg) var(--wpos) / var(--wsize) no-repeat,
+    var(--bg);
+}
+.dlact { flex-wrap: wrap; }
+
+/* Holding the artwork opens volume: no selection, callout or drag */
+#bigArt, #bigArt * { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-user-drag: none; -webkit-tap-highlight-color: transparent; }
+#bigArt img { pointer-events: none; }
+#v-player:not(.scr) #bigArt { touch-action: none; }

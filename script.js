@@ -103,7 +103,8 @@ let seq = 0, tt, drawerOpen = false, drawerDragging = false;
 const audio = new Audio();
 audio.preload = 'metadata';
 
-const byId = id => lib.find(t => t.id === id);
+let online = null, resume = null;
+const byId = id => online && online.id === id ? online : lib.find(t => t.id === id);
 const savePl = () => db('kv', 'readwrite', s => s.put(pls, 'pl'));
 const art = t => t && t.curl ? `<img src="${t.curl}" alt="">` : ic('note');
 
@@ -122,6 +123,7 @@ function releaseLocalUrl(url) {
   liveObjectUrls.delete(url);
 }
 function audioUrl(t) {
+  if (t && t.online) return t.url;
   if (!t || !t.blob) throw new Error('Song audio data is missing');
   if (t.url && liveObjectUrls.has(t.url)) return t.url;
   t.url = makeLocalUrl(t.blob);
@@ -660,6 +662,8 @@ function addPl(ids) {
 function setCur(id, go) {
   const t = byId(id);
   if (!t) return;
+  if (!t.online) { online = null; resume = null; }
+  audio.crossOrigin = 'anonymous';
   cur = id;
   try {
     audio.src = audioUrl(t);
@@ -686,6 +690,7 @@ function start() {
 }
 
 function step(d) {
+  if (online && cur === online.id) return goBack();
   if (!queue.includes(cur)) queue = lib.map(t => t.id);
   if (!queue.length) return;
   let i = queue.indexOf(cur);
@@ -708,8 +713,31 @@ const icons = () => $$('.ppb').forEach(b => { b.innerHTML = ic(audio.paused ? 'p
 audio.onplay = audio.onpause = icons;
 icons();
 audio.onended = () => rep ? (audio.currentTime = 0, start()) : step(1);
+
+/* Online songs play in the main player, then hand back to what was playing before */
+function playOnline(t) {
+  if (online && cur === online.id && online.url === t.play) return audio.paused ? start() : audio.pause();
+  if (!online || cur !== online.id) resume = cur == null ? null : { id: cur, time: audio.currentTime, queue: [...queue], playing: !audio.paused };
+  online = { id: -Date.now(), online: true, title: t.title, artist: t.artist, album: t.source, url: t.play, curl: t.art, added: Date.now() };
+  setCur(online.id, true);
+}
+function goBack() {
+  const r = resume;
+  resume = null;
+  if (!r || !byId(r.id)) { audio.pause(); audio.currentTime = 0; return; }
+  queue = r.queue;
+  setCur(r.id, false);
+  audio.addEventListener('loadedmetadata', () => { if (cur === r.id) audio.currentTime = r.time; }, { once: true });
+  start();
+}
 audio.onerror = () => {
   if (!audio.currentSrc) return;
+  if (online && cur === online.id) {
+    // Some hosts refuse cross-origin reads. Play them plainly, only while effects are not built.
+    if (audio.crossOrigin && !G.ok && !processingWanted()) { audio.removeAttribute('crossorigin'); audio.src = online.url; return start(); }
+    toast('This song cannot stream with effects. Download it to play it.');
+    return goBack();
+  }
   const mediaError = audio.error;
   console.error('MONOLITH audio source failed:', {
     code: mediaError ? mediaError.code : null,
@@ -822,10 +850,27 @@ function accent(img) {
   r ? setAccent(r[0], r[1]) : setAccent(20, .55);
 }
 
+/* Give the player the exact crop the app column uses */
+let wallSize = null;
+function wallFit() {
+  if (!wallSize) return;
+  const box = $('#wall').getBoundingClientRect(), [iw, ih] = wallSize;
+  const k = Math.max(box.width / iw, box.height / ih), w = iw * k, h = ih * k;
+  const top = $('#v-player').parentElement.getBoundingClientRect().top;
+  root.setProperty('--wsize', `${w}px ${h}px`);
+  root.setProperty('--wpos', `50% ${(box.height - h) / 2 - Math.max(0, top)}px`);
+  root.setProperty('--wh', box.height + 'px');
+}
+addEventListener('resize', wallFit);
+
 function wall(blob, save) {
   const u = URL.createObjectURL(blob), im = new Image();
   im.onload = () => {
     $('#wall').style.backgroundImage = `url(${u})`;
+    root.setProperty('--wallimg', `url(${u})`);
+    document.body.classList.add('haswall');
+    wallSize = [im.naturalWidth, im.naturalHeight];
+    wallFit();
     if (wallUrl) URL.revokeObjectURL(wallUrl);
     wallUrl = u;
     lastImg = im;
@@ -839,6 +884,8 @@ function wall(blob, save) {
 
 function resetWall() {
   $('#wall').style.backgroundImage = '';
+  root.removeProperty('--wallimg');
+  document.body.classList.remove('haswall');
   ['--accent', '--ink', '--cont', '--line', '--track'].forEach(p => root.removeProperty(p));
   db('kv', 'readwrite', s => s.delete('wall'));
   lastImg = null;
@@ -1035,7 +1082,7 @@ async function findSyncedLyr(t) {
     const hit = arr.find(x => x.syncedLyrics) || arr.find(x => x.plainLyrics);
     if (hit) {
       t.lrc = hit.syncedLyrics || hit.plainLyrics;
-      db('songs', 'readwrite', x => x.put(songRecord(t)));
+      if (!t.online) db('songs', 'readwrite', x => x.put(songRecord(t)));
       if (cur !== t.id) return;
       drawLyr();
       toast('Lyrics loaded');
@@ -1059,7 +1106,7 @@ function drawLyr(mode) {
     $('#lopt').style.display = 'none';
     b.innerHTML = `<textarea id="lta" placeholder="Paste lyrics. For synced lyrics use lines like [01:23.45] text">${esc(t.lrc || '')}</textarea><div class="two" style="justify-content:center;margin-top:calc(var(--u)*10)"><button class="txt" id="lcn">Cancel</button><button class="btn" id="lsv">Save</button></div>`;
     $('#lcn').onclick = () => drawLyr();
-    $('#lsv').onclick = () => { t.lrc = $('#lta').value; if (byId(t.id) === t) db('songs', 'readwrite', x => x.put(songRecord(t))); drawLyr(); };
+    $('#lsv').onclick = () => { t.lrc = $('#lta').value; if (lib.includes(t)) db('songs', 'readwrite', x => x.put(songRecord(t))); drawLyr(); };
     return;
   }
   if (mode === 'search') {
@@ -1389,8 +1436,8 @@ const RV = {
   Room: [.45, 2.2, .004, .55],
   Studio: [.9, 2.4, .008, .5],
   Cave: [2.6, 1.6, .02, .3],
-  Hall: [3.2, 1.8, .025, .4],
-  Cathedral: [5.2, 1.5, .03, .28],
+  Hall: [2.2, 2.2, .02, .4],
+  Cathedral: [2.8, 1.8, .025, .3],
   Club: [1.3, 2.8, .006, .45]
 };
 
@@ -1437,38 +1484,6 @@ function bqMag(type, f0, Q, g, sr, f) {
   return Math.sqrt((nr * nr + ni * ni) / Math.max(1e-12, dr * dr + di * di));
 }
 
-function headroom(sr) {
-  const active = [];
-  if (eq.on) {
-    EQ9.forEach((f, i) => {
-      if (eq.g[i]) active.push(['peak', f, BQ.Q, eq.g[i]]);
-    });
-  }
-  if (fx.bass) active.push(['low', BQ.bassHz, 1, BQ.bassDb]);
-  if (fx.voc) active.push(['peak', BQ.vocHz, BQ.vocQ, BQ.vocDb]);
-  if (!active.length) return 1;
-
-  let peak = 1;
-  for (let i = 0; i < 400; i++) {
-    const f = 20 * Math.pow(1000, i / 399);
-    let magnitude = 1;
-    for (const band of active) magnitude *= bqMag(band[0], band[1], band[2], band[3], sr, f);
-    if (magnitude > peak) peak = magnitude;
-  }
-  return 1 / peak;
-}
-
-function satCurve() {
-  const n = 8192, curve = new Float32Array(n), threshold = .89;
-  for (let i = 0; i < n; i++) {
-    const x = i / (n - 1) * 2 - 1, a = Math.abs(x);
-    curve[i] = a <= threshold
-      ? x
-      : Math.sign(x) * (threshold + (1 - threshold) * Math.tanh((a - threshold) / (1 - threshold)));
-  }
-  return curve;
-}
-
 function irb(name) {
   const preset = RV[name] || RV.Cathedral;
   const [seconds, decay, preDelay, damping] = preset;
@@ -1487,6 +1502,13 @@ function irb(name) {
       data[i] = smooth * envelope * Math.min(1, (i - offset) / (sampleRate * .004));
     }
   }
+  for (let channel = 0; channel < 2; channel++) {
+    const data = buffer.getChannelData(channel);
+    let energy = 0;
+    for (let i = 0; i < data.length; i++) energy += data[i] * data[i];
+    const k = .8 / Math.sqrt(energy || 1);
+    for (let i = 0; i < data.length; i++) data[i] *= k;
+  }
   return buffer;
 }
 
@@ -1501,7 +1523,7 @@ function dspBuild() {
   G.pre = gain();
   G.pre.channelCount = 2;
   G.pre.channelCountMode = 'explicit';
-  filters = EQ9.map(f => bq('peaking', f, BQ.Q));
+  filters = EQ9.map((f, i) => bq(i === 0 ? 'lowshelf' : i === EQ9.length - 1 ? 'highshelf' : 'peaking', f, 1.1));
   G.bass = bq('lowshelf', BQ.bassHz);
   G.voc = bq('peaking', BQ.vocHz, BQ.vocQ);
 
@@ -1525,9 +1547,10 @@ function dspBuild() {
   G.dg = gain();
   G.wg = gain();
   G.cv = ctx.createConvolver();
-  G.sat = ctx.createWaveShaper();
-  G.sat.curve = satCurve();
   G.out = gain();
+  G.lim = ctx.createDynamicsCompressor();
+  [['threshold', -1.5], ['knee', 0], ['ratio', 20], ['attack', .003], ['release', .2]]
+    .forEach(([k, v]) => { G.lim[k].value = v; });
 
   G.shelf = bq('highshelf', 1681);
   G.shelf.gain.value = 4;
@@ -1544,11 +1567,11 @@ function dspBuild() {
 
 /* One straight path: source -> only the stages that are switched on -> speakers */
 function route() {
-  const key = [fx.bass, fx.voc, fx.d3, fx.comp, fx.loud, fx.rev].map(Number).join('');
+  const key = [fx.bass, fx.voc, fx.d3, fx.comp, fx.loud, fx.rev, eq.on && (eq.pre !== 0 || eq.g.some(v => v !== 0))].map(Number).join('');
   if (key === G.key) return;
   G.key = key;
 
-  [mediaSource, G.pre, ...filters, G.bass, G.voc, G.merge, G.comp, G.cg, G.lvl, G.dg, G.cv, G.wg, G.sat, G.out]
+  [mediaSource, G.pre, ...filters, G.bass, G.voc, G.merge, G.comp, G.cg, G.lvl, G.dg, G.cv, G.wg, G.out, G.lim]
     .forEach(n => n.disconnect());
 
   let node = mediaSource;
@@ -1562,7 +1585,6 @@ function route() {
   if (fx.loud) {
     node.connect(G.shelf);
     add(G.lvl);
-    node.connect(G.ap);
   }
   if (fx.rev) {
     node.connect(G.dg);
@@ -1571,15 +1593,15 @@ function route() {
     G.dg.connect(G.out);
     node = G.wg;
   }
-  if (fx.loud || fx.rev || fx.d3) add(G.sat);
   node.connect(G.out);
-  G.out.connect(ctx.destination);
+  const eqActive = eq.on && (eq.pre !== 0 || eq.g.some(v => v !== 0));
+  if (eqActive || key.includes('1')) { G.out.connect(G.lim); G.lim.connect(ctx.destination); }
+  else G.out.connect(ctx.destination);
 }
 
 function dspApply(roomChanged = false) {
   if (!G.ok || !ctx) return 1;
-  const hr = headroom(ctx.sampleRate);
-  G.pre.gain.value = hr * (eq.on ? dbv(eq.pre) : 1);
+  G.pre.gain.value = eq.on ? dbv(eq.pre) : 1;
   filters.forEach((f, i) => { f.gain.value = eq.on ? eq.g[i] : 0; });
   G.bass.gain.value = BQ.bassDb;
   G.voc.gain.value = BQ.vocDb;
@@ -1587,53 +1609,47 @@ function dspApply(roomChanged = false) {
   G.dg.gain.value = Math.cos(mix * Math.PI / 2);
   G.wg.gain.value = Math.sin(mix * Math.PI / 2);
   if (fx.rev && (roomChanged || !G.cv.buffer || G.room !== fx.room)) {
+    G.cv.disconnect();
+    G.cv = ctx.createConvolver();
+    G.cv.normalize = false;
     G.cv.buffer = irb(fx.room);
+    G.key = null;
     G.room = fx.room;
   }
+  if (fx.loud && !G.loudWas) NRM = { s: 0, n: 0 };
+  G.loudWas = fx.loud;
+  if (!fx.loud) G.lvl.gain.value = 1;
   route();
-  return hr;
+  return 1;
 }
 
 function normTick() {
-  if (!G.ok || audio.paused || !fx.loud) return;
+  if (!G.ok || audio.paused || !fx.loud || audio.volume < .02) return;
   G.an.getFloatTimeDomainData(G.b1);
-  G.ap.getFloatTimeDomainData(G.b2);
-
-  let square = 0, peak = 0;
-  for (let i = 0; i < G.b1.length; i++) {
-    square += G.b1[i] * G.b1[i];
-    peak = Math.max(peak, Math.abs(G.b2[i]));
-  }
-  square /= G.b1.length;
-  if (square < 2e-6) return;
-
-  NRM.s += square;
+  let square = 0;
+  for (let i = 0; i < G.b1.length; i++) square += G.b1[i] * G.b1[i];
+  square /= G.b1.length * audio.volume * audio.volume;
+  if (square < 1e-4) return;
   NRM.n++;
-  NRM.pk = Math.max(NRM.pk, peak);
-  if (NRM.n < 15) return;
-
-  const level = -.691 + 10 * Math.log10(NRM.s / NRM.n);
-  const desired = -16 - level;
-  const peakLimit = Math.max(0, -20 * Math.log10(Math.max(NRM.pk, 1e-3)) - 3);
-  const gainDb = Math.max(fx.red, Math.min(fx.boost, peakLimit, desired));
-  sm(G.lvl.gain, dbv(gainDb), 1.2);
+  NRM.s += (square - NRM.s) / Math.min(NRM.n, 60);
+  if (NRM.n < 5) return;
+  const level = -.691 + 10 * Math.log10(NRM.s);
+  sm(G.lvl.gain, dbv(Math.max(fx.red, Math.min(fx.boost, -14 - level))), .8);
 }
 
 function normReset() {
-  NRM = { s: 0, n: 0, pk: 0 };
+  NRM = { s: 0, n: 0 };
   if (G.ok) sm(G.lvl.gain, 1, .3);
 }
 
-function updateHeadroomText(hr) {
+function updateHeadroomText() {
   const info = $('#hrn');
-  if (!info) return;
-  info.textContent = hr < .999
-    ? 'Auto headroom ' + (20 * Math.log10(hr)).toFixed(1) + ' dB keeps peaks below full scale.'
-    : 'No boost applied, so no headroom is needed.';
+  if (info) info.textContent = 'A limiter catches peaks, so boosts keep their volume.';
 }
 
 function initAudio() {
   if (!ctx || ctx.state !== 'running' || G.ok || G.failed) return;
+  if (!audio.crossOrigin && /^https:/.test(audio.src)) return;
   try {
     dspBuild();
     if (!mediaSource) mediaSource = ctx.createMediaElementSource(audio);
@@ -1653,8 +1669,8 @@ function ensureAudioContext() {
   if (!AC) return null;
 
   if (!ctx) {
-    try { ctx = new AC(); }
-    catch (e) { return null; }
+    try { ctx = new AC({ latencyHint: 'playback' }); }
+    catch (e) { try { ctx = new AC(); } catch (x) { return null; } }
 
     ctx.addEventListener('statechange', () => {
       if (ctx && ctx.state === 'running') initAudio();
@@ -1775,9 +1791,7 @@ $('#slb').onclick = () => {
 $('#wpIn2').onchange = e => { const f = e.target.files[0]; e.target.value = ''; f && wall(f, true); };
 $('#wpRm').onclick = resetWall;
 
-$('#dgo').onclick = async () => {
-  const u = $('#dlink').value.trim();
-  if (!u) return;
+async function fetchLink(u) {
   const st = $('#dstat');
   $('#dgo').disabled = true;
   st.style.display = 'block';
@@ -1797,7 +1811,121 @@ $('#dgo').onclick = async () => {
   } finally {
     $('#dgo').disabled = false;
   }
+}
+
+/* Free music search: Jamendo and Internet Archive */
+const JAMENDO_ID = 'a4552659';
+let found = [], searchNo = 0;
+const https = u => /^https:\/\//.test(u || '') ? u : '';
+const json = async u => { const r = await fetch(u); if (!r.ok) throw 0; return r.json(); };
+
+async function jamendo(q) {
+  const d = await json('https://api.jamendo.com/v3.0/tracks/?format=json&limit=10&audioformat=mp32&client_id=' + JAMENDO_ID + '&search=' + encodeURIComponent(q));
+  if (d.headers && d.headers.status !== 'success') throw 0;
+  return d.results.map(t => ({
+    title: t.name, artist: t.artist_name, source: 'Jamendo', art: https(t.image),
+    page: https(t.shareurl), licence: https(t.license_ccurl), play: https(t.audio),
+    file: t.audiodownload_allowed === false ? '' : https(t.audiodownload)
+  }));
+}
+
+async function archive(q) {
+  const words = q.replace(/[^\p{L}\p{M}\p{N} ]/gu, ' ').trim().toLowerCase();
+  if (!words) return [];
+  const d = await json('https://archive.org/advancedsearch.php?output=json&rows=8&fl[]=identifier&fl[]=title&fl[]=creator&fl[]=licenseurl&q=' +
+    encodeURIComponent('(' + words + ') AND mediatype:audio AND licenseurl:*creativecommons*'));
+  return d.response.docs.map(t => ({
+    title: String(t.title || t.identifier), artist: [].concat(t.creator || 'Unknown artist').join(', '), source: 'Internet Archive',
+    art: 'https://archive.org/services/img/' + encodeURIComponent(t.identifier),
+    page: 'https://archive.org/details/' + encodeURIComponent(t.identifier),
+    licence: https(String(t.licenseurl || '').replace(/^http:/, 'https:')), item: t.identifier
+  }));
+}
+
+const playLabel = t => online && cur === online.id && online.url === t.play && !audio.paused ? 'Pause' : 'Play';
+const syncFound = () => document.querySelectorAll('#dres [data-play]').forEach(b => { b.textContent = playLabel(found[b.dataset.play]); });
+['play', 'pause'].forEach(e => audio.addEventListener(e, syncFound));
+
+function drawFound() {
+  const link = (u, text) => u ? `<a href="${esc(u)}" target="_blank" rel="noopener" style="color:inherit">${text}</a>` : text;
+  $('#dres').innerHTML = found.map((t, i) => `<div class="card2">
+    <div style="display:flex;gap:12px;align-items:center">
+      ${t.art ? `<img src="${esc(t.art)}" alt="" width="56" height="56" style="border-radius:10px;object-fit:cover">` : ''}
+      <div style="min-width:0;overflow-wrap:anywhere"><b>${esc(t.title)}</b><br>
+      <small>${esc(t.artist)} · ${link(t.page, t.source)} · ${link(t.licence, 'Licence')}</small></div>
+    </div>
+    <div class="two dlact">${t.item
+      ? `<button class="btn" data-open="${i}">Show tracks</button>`
+      : `<button class="btn" data-play="${i}">${playLabel(t)}</button>${t.file ? `<button class="btn" data-get="${i}">Download</button>` : ''}`}</div>
+  </div>`).join('');
+}
+
+async function searchMusic(q) {
+  const no = ++searchNo, st = $('#dstat');
+  found = [];
+  drawFound();
+  st.style.display = 'block';
+  st.textContent = 'Searching songs\u2026';
+  const res = await Promise.allSettled([jamendo(q), archive(q)]);
+  if (no !== searchNo) return;
+  found = res.flatMap(r => r.value || []);
+  const failed = ['Jamendo', 'Internet Archive'].filter((n, i) => res[i].status === 'rejected');
+  st.textContent = (found.length ? found.length + ' results' : 'No free music found') + (failed.length ? '. Could not reach ' + failed.join(' or ') : '');
+  drawFound();
+}
+
+async function openItem(i) {
+  const t = found[i], no = searchNo;
+  try {
+    const d = await json('https://archive.org/metadata/' + encodeURIComponent(t.item));
+    if (no !== searchNo) return;
+    const tracks = (d.files || []).filter(f => /\.mp3$/i.test(f.name) && f.private !== 'true').slice(0, 40).map(f => {
+      const u = 'https://archive.org/download/' + encodeURIComponent(t.item) + '/' + f.name.split('/').map(encodeURIComponent).join('/');
+      return { ...t, item: '', title: f.title || f.name.replace(/\.mp3$/i, ''), play: u, file: u };
+    });
+    if (!tracks.length) return toast('No MP3 files in this item');
+    const at = found.indexOf(t);
+    if (at >= 0) found.splice(at, 1, ...tracks);
+    drawFound();
+  } catch (e) {
+    toast('Could not load the tracks');
+  }
+}
+
+async function getTrack(t, btn) {
+  btn.disabled = true;
+  btn.textContent = 'Downloading\u2026';
+  try {
+    const r = await fetch(t.file);
+    if (!r.ok) throw 0;
+    const b = await r.blob();
+    if (/^text\/|json|xml/.test(b.type)) throw 0;
+    const name = (t.artist + ' - ' + t.title).replace(/[\\/:*?"<>|]/g, ' ').slice(0, 120) + '.mp3';
+    if (!await add([new File([b], name, { type: 'audio/mpeg' })])) throw 0;
+    btn.textContent = 'Saved';
+  } catch (e) {
+    btn.disabled = false;
+    btn.textContent = 'Download';
+    $('#dstat').textContent = 'The site blocked saving inside the player. Open the source link, download there, then use Add songs.';
+  }
+}
+
+$('#dres').onclick = e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  const d = b.dataset;
+  if (d.play) return playOnline(found[d.play]);
+  if (d.open) { b.disabled = true; openItem(+d.open).finally(() => { b.disabled = false; }); }
+  else if (d.get) getTrack(found[d.get], b);
 };
+
+$('#dgo').onclick = () => {
+  const v = $('#dlink').value.trim();
+  if (!v) return;
+  if (/^https?:\/\//i.test(v)) fetchLink(v);
+  else searchMusic(v);
+};
+$('#dlink').addEventListener('keydown', e => { if (e.key === 'Enter') $('#dgo').click(); });
 
 /* Scrollbar & Quick Scroll */
 function sbUpd() {
@@ -2032,10 +2160,10 @@ $('#drawer').onclick = e => {
   const hideV = () => { clearTimeout(vh); vh = setTimeout(() => vb.classList.remove('on'), 900); };
   PN.addEventListener('pointerdown', e => {
     if (!pOpen || drawerOpen || e.target.closest('.sk,.vs,#vbox,#lyr,input,textarea,#tbar,.prs')) return;
-    if (PN.classList.contains('scr') && !e.target.closest('.phead')) return;
+    if (PN.classList.contains('scr') && !e.target.closest('.phead,#bigArt')) return;
     const ar = APP.getBoundingClientRect();
     if (e.clientX - ar.left <= 36) return;
-    d = { id: e.pointerId, x: e.clientX, y: e.clientY, m: 0, last: e.clientY, lt: Date.now(), v: 0, dy: 0 };
+    d = { noSwipe: PN.classList.contains('scr') && !e.target.closest('.phead'), id: e.pointerId, x: e.clientX, y: e.clientY, m: 0, last: e.clientY, lt: Date.now(), v: 0, dy: 0 };
     if (e.target.closest('#bigArt')) {
       d.t = setTimeout(() => {
         if (d && !d.m) {
@@ -2055,7 +2183,7 @@ $('#drawer').onclick = e => {
     if (!d || e.pointerId !== d.id || drawerDragging) return;
     const dx = e.clientX - d.x, dy = e.clientY - d.y;
     if (!d.m) {
-      if (dy > 10 && dy > Math.abs(dx) * 1.2) {
+      if (dy > 10 && dy > Math.abs(dx) * 1.2 && !d.noSwipe) {
         clearTimeout(d.t);
         d.m = 1;
         try { PN.setPointerCapture(d.id); } catch (x) {}
@@ -2089,6 +2217,10 @@ $('#drawer').onclick = e => {
   };
   PN.addEventListener('pointerup', end);
   PN.addEventListener('pointercancel', end);
+  // Once the hold has opened volume, the finger must not scroll the player
+  PN.addEventListener('touchmove', e => { if (d && d.m === 3) e.preventDefault(); }, { passive: false });
+  // Stop the browser's own long-press menu (save image) and image dragging
+  ['contextmenu', 'dragstart', 'selectstart'].forEach(n => $('#bigArt').addEventListener(n, e => e.preventDefault()));
 }
 
 /* Viewport Fit & Swipeable Home Tabs */
@@ -2346,3 +2478,16 @@ addEventListener('keydown', e => {
   else if (drawerOpen) closeDrawer();
   else if (pOpen) closePlayer();
 });
+
+
+// block inspection
+/* Deterrent only: stops casual inspecting, not a determined person */
+addEventListener('contextmenu', e => {
+  if (!e.target.closest('input,textarea')) e.preventDefault();
+});
+addEventListener('keydown', e => {
+  const k = e.code, mod = e.ctrlKey || e.metaKey;
+  const devtools = mod && (e.shiftKey || e.altKey) && ['KeyI', 'KeyJ', 'KeyC'].includes(k);
+  const source = mod && ['KeyU', 'KeyS'].includes(k);
+  if (k === 'F12' || devtools || source) e.preventDefault();
+}, true);

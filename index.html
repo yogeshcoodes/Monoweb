@@ -172,7 +172,7 @@
               <b>Add music</b>
               <p>Pick songs or a folder from this device</p>
             </div>
-            <label class="btn">Add<input type="file" accept="audio/*" multiple class="addIn"></label>
+            <div class="two"><label class="btn">Add<input type="file" accept="audio/*" multiple class="addIn"></label><label class="btn">Add folder<input type="file" webkitdirectory multiple class="addIn"></label></div>
           </div>
 
           <div class="srow">
@@ -289,20 +289,22 @@
             <span data-ic="dl"></span>
             <h2 class="big2">Downloads</h2>
           </div>
-          <p class="sub3">Save music from a direct audio link, or add files from this device.</p>
+          <p class="sub3">Search free music, paste a direct audio link, or add files from this device.</p>
 
           <div class="card2">
             <label class="fldp">
               <i data-ic="link"></i>
-              <input id="dlink" placeholder="Media link" autocomplete="off">
+              <input id="dlink" placeholder="Song name or media link" autocomplete="off">
             </label>
             <div class="two dlact">
-              <button class="btn" id="dgo">Download</button>
+              <button class="btn" id="dgo">Search</button>
               <label class="btn">Add songs<input type="file" accept="audio/*" multiple class="addIn"></label>
+              <label class="btn">Add folder<input type="file" webkitdirectory multiple class="addIn"></label>
             </div>
           </div>
 
           <div id="dstat" class="card2" style="display:none"></div>
+          <div id="dres"></div>
         </div>
         <div id="dlist"></div>
       </div>
